@@ -31,6 +31,25 @@ describe('protected model-shot route',()=>{
   expect(data.url).toBe('https://host/garment-only.png');expect(data.preservation).toMatchObject({verified:true,changedProtectedPixels:0,width:1024,height:1536});
   expect(data.preservation.protectedSourceSha256).toBe(data.preservation.protectedOutputSha256);
  });
+ it('daily render cap: renders until the cap, then answers 429 without rendering (fal bill, 2026-12-01)',async()=>{
+  vi.useFakeTimers({toFake:['Date']});vi.setSystemTime(new Date('2001-03-01T20:00:00Z'));
+  vi.stubEnv('BLOB_READ_WRITE_TOKEN','');vi.stubEnv('FAL_DAILY_RENDER_CAP','1');
+  try{
+   original=fs.readFileSync('public/models/crop 100/front.png');
+   const body={view:'front',editMode:'simple',humanModelId:'studio 100',poseId:'studio 100',known:{category:'top'},garmentImageUrls:['https://erp/front.png']};
+   const first=await POST(request(body));const a=await first.json();
+   expect(a.ok).toBe(true);expect(a.spend).toMatchObject({day:'2001-03-01',today:{renders:1},cap:1,left:0});
+   const calls=mocks.generate.mock.calls.length;
+   const second=await POST(request(body));expect(second.status).toBe(429);
+   expect(await second.json()).toMatchObject({ok:false,capReached:true});
+   expect(mocks.generate.mock.calls.length).toBe(calls);
+   const meter=await GET(new Request('https://studio.test/api/model-shots?spend=1',{headers:{'X-DDTO-TOKEN':'test'}}));
+   expect((await meter.json()).spend).toMatchObject({today:{renders:1},left:0});
+  }finally{
+   vi.useRealTimers();vi.unstubAllEnvs();
+   fs.rmSync('.data/spend/2001-03-01',{recursive:true,force:true});
+  }
+ });
  it.each(['front','side','back','full'])('simple %s forwards matching product and available front anchor without a provider mask',async view=>{
   const file=view==='full'?'studio 100/full.png':`crop 100/${view}.png`;
   original=fs.readFileSync('public/models/'+file);
@@ -171,6 +190,7 @@ describe('Heal (re-composite an existing Simple render, no generation)',()=>{
 });
 describe('Simple face check (2026-11-03)',()=>{
  const front=()=>request({view:'front',editMode:'simple',humanModelId:'studio 100',poseId:'studio 100',known:{category:'top'},garmentImageUrls:['https://erp/front.png']});
+ const retry=()=>request({view:'front',editMode:'simple',humanModelId:'studio 100',poseId:'studio 100',known:{category:'top'},garmentImageUrls:['https://erp/front.png'],retryOnFaceFail:true});
  beforeEach(()=>{original=fs.readFileSync('public/models/crop 100/front.png');});
  it('a clean render is checked once and not re-rendered',async()=>{
   mocks.generate.mockImplementation(async()=>Response.json({images:[{url:'https://same/clean.png'}]}));
@@ -179,10 +199,17 @@ describe('Simple face check (2026-11-03)',()=>{
   expect(data.faceCheck).toMatchObject({ok:true,reasons:[],attempts:1,version:'face-check-v1'});
   expect(data.faceCheck.firstAttempt).toBeUndefined();
  });
- it('a failed check renders once more and keeps the better render',async()=>{
+ it('a failed check costs one render: it is flagged, not rendered again (fal bill, 2026-12-01)',async()=>{
+  mocks.generate.mockImplementationOnce(async()=>Response.json({images:[{url:'https://generated/broken.png'}]}));
+  const data=await (await POST(front())).json();
+  expect(data.ok).toBe(true);expect(mocks.generate).toHaveBeenCalledTimes(1);
+  expect(data.faceCheck).toMatchObject({ok:false,attempts:1});
+  expect(data.faceCheck.reasons.length).toBeGreaterThan(0);
+ });
+ it('retryOnFaceFail renders once more and keeps the better render',async()=>{
   mocks.generate.mockImplementationOnce(async()=>Response.json({images:[{url:'https://generated/broken.png'}]}))
    .mockImplementationOnce(async()=>Response.json({images:[{url:'https://same/clean.png'}]}));
-  const data=await (await POST(front())).json();
+  const data=await (await POST(retry())).json();
   expect(data.ok).toBe(true);expect(mocks.generate).toHaveBeenCalledTimes(2);
   expect(data.faceCheck).toMatchObject({ok:true,attempts:2,firstAttempt:{ok:false}});
   // The released image is the second render with the real face pasted back, not the broken one.
@@ -190,7 +217,7 @@ describe('Simple face check (2026-11-03)',()=>{
   expect(out.equals((await referencePixels(original)).data)).toBe(true);
  });
  it('two failed renders return the better one, flagged with reasons',async()=>{
-  const data=await (await POST(front())).json();
+  const data=await (await POST(retry())).json();
   expect(data.ok).toBe(true);expect(mocks.generate).toHaveBeenCalledTimes(2);
   expect(data.faceCheck.ok).toBe(false);expect(data.faceCheck.attempts).toBe(2);
   expect(data.faceCheck.reasons.length).toBeGreaterThan(0);
@@ -198,7 +225,7 @@ describe('Simple face check (2026-11-03)',()=>{
  it('a failed retry keeps the first render and still reports the check',async()=>{
   mocks.generate.mockImplementationOnce(async()=>Response.json({images:[{url:'https://generated/broken.png'}]}))
    .mockImplementationOnce(async()=>Response.json({error:'fal down'},{status:502}));
-  const data=await (await POST(front())).json();
+  const data=await (await POST(retry())).json();
   expect(data.ok).toBe(true);expect(data.faceCheck).toMatchObject({ok:false,attempts:1});
  });
 });

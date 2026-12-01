@@ -5,6 +5,7 @@ import { simpleReferenceShot, simpleFaceMask, isReviewedContour, faceProtectionO
 import sharp from 'sharp';
 import { referencePixels, validateEdit, editMask, compositeGarment, providerMask, donutsFaceMask } from '@/lib/garment-only';
 import { checkFace, faceBadness, type FaceCheck } from '@/lib/face-check';
+import { capRefusal, recordRender, spendSummary } from '@/lib/spend';
 import { uploadToFal, groundPhrase, readGarmentDetails } from '@/lib/fal';
 import { chooseSetPose, type PosePickDeps } from '@/lib/pose-pick';
 import { readPoseUsage, recordPoseUse, readCachedGarmentRead, writeCachedGarmentRead } from '@/lib/pose-usage';
@@ -31,6 +32,12 @@ import { framingFor, hemFor, isDerivedPlate, shotCategory } from "@/lib/plate-fr
 import { buildTryOnInput, garmentForView, runTryOn, tryOnSeed } from "@/lib/tryon-engine";
 import { GPT_NATIVE_SIZE } from "@/lib/gpt-variants";
 import { houseFaceOf, noPlateQualityOf, noPlateVariantOf, shootNoPlate, shootReference } from "@/lib/no-plate";
+/** A no-plate shot is one paid render: count it for the spend meter (lib/spend.ts). */
+async function recordedNoPlate(o: Parameters<typeof shootNoPlate>[0]): ReturnType<typeof shootNoPlate> {
+  const out = await shootNoPlate(o);
+  await recordRender({ engine: "noplate", style: (o as any).known?.styleCode, view: (o as any).view });
+  return out;
+}
 import { isGptModel } from "@/lib/models";
 import { cleanFacts } from "@/lib/garment-facts";
 
@@ -109,6 +116,8 @@ async function authorized(req: Request): Promise<boolean> {
 /** GET — the model catalog the extension's picker shows. */
 export async function GET(req: Request) {
   if (!(await authorized(req))) return json({ ok: false, error: "unauthorized" }, 401);
+  // ?spend=1: renders and estimated dollars today and this month, plus the daily cap (lib/spend.ts).
+  if (new URL(req.url).searchParams.get("spend")) return json({ ok: true, spend: await spendSummary() });
   // ?taskId= polls a shot started with `async: true` (lib/shot-tasks.ts)
   const taskId = new URL(req.url).searchParams.get("taskId");
   if (taskId) {
@@ -201,6 +210,11 @@ export async function POST(req: Request) {
     view: String(body.view || "front"), hasBackPhoto: Array.isArray(body.garmentImageUrls) && Boolean(body.garmentImageUrls[1]),
     anchorImageUrl: typeof body.anchorImageUrl === "string" && body.anchorImageUrl ? body.anchorImageUrl : typeof body.anchorSheetUrl === "string" ? body.anchorSheetUrl : "" });
   if (borrowError) return json({ ok: false, error: borrowError }, 400);
+  // Daily render cap (FAL_DAILY_RENDER_CAP, lib/spend.ts). Heal generates nothing, so it always runs.
+  if (body.heal == null) {
+    const capped = await capRefusal();
+    if (capped) return json(capped, 429);
+  }
 
   /**
    * `async: true` — answer with a task id now, render after the response and
@@ -258,7 +272,9 @@ async function renderShot(req: Request, body: any): Promise<Response> {
       }
     }
     catch (error: any) { return json({ok:false,error:error.message},400); }
-    try { return json(await renderDirectOutfit(input,sanitizeOperatorNote(body.note))); }
+    try { const out = await renderDirectOutfit(input,sanitizeOperatorNote(body.note));
+      await recordRender({ engine: "direct", style: body.known?.styleCode, view: body.view });
+      return json(out); }
     catch (error: any) { return json({ok:false,view:body.view,error:error.message},502); }
   }
   if (body.editMode && !['simple','native','garment-only','face-locked'].includes(body.editMode)) return json({ok:false,error:'Choose a valid editing mode.'},400);
@@ -354,7 +370,7 @@ async function renderShot(req: Request, body: any): Promise<Response> {
   if (body.engine === "gpt25" && humanModelId.startsWith("face:")) {
     const face = houseFaceOf(body.face) ?? houseFaceOf(humanModelId) ?? "vision";
     try {
-      return json(await shootNoPlate({
+      return json(await recordedNoPlate({
         origin: new URL(req.url).origin, face, variant: noPlateVariantOf(body.variant),
         quality: noPlateQualityOf(body.quality),
         view, framing, category, hem, known, note, garmentImageUrls, anchorImageUrl,
@@ -511,7 +527,13 @@ async function renderShot(req: Request, body: any): Promise<Response> {
     let url: string | undefined;
     let healed: Record<string, unknown> | undefined, healedFrame: Buffer | undefined;
     // One fresh render on GPT or Nano. Simple calls it a second time when the face check fails.
+    // Every paid render is counted for the spend meter (lib/spend.ts), the face-check Redo included.
     const generateOnce = async (): Promise<string | undefined> => {
+      const out = await generateOnceUncounted();
+      if (out) await recordRender({ engine: nanoReference ? "nano" : modelId === "gpt-image-25" ? "gpt25" : "gpt2", style: known.styleCode, view });
+      return out;
+    };
+    const generateOnceUncounted = async (): Promise<string | undefined> => {
       if (nanoReference) return (await runReferenceShot(input)).url;
       const res = await generateModel(new Request(new URL("/api/generate-model", req.url), {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -548,6 +570,7 @@ async function renderShot(req: Request, body: any): Promise<Response> {
         garmentUrl: garmentForView(view, garmentImageUrls), category,
         seed: tryOnSeed(String(known.styleCode || ""), view, note), samples: 1 }));
       url = out.urls[0]; outputResolution = "native";
+      await recordRender({ engine: "tryon", style: known.styleCode, view });
     } else {
       url = await generateOnce();
     }
@@ -563,10 +586,12 @@ async function renderShot(req: Request, body: any): Promise<Response> {
       let composed=await compose(healedFrame||await load(url));
       if(simplePrepared){
         // Face check (lib/face-check.ts, 2026-11-03): did the real face join the AI frame cleanly?
-        // A failed check renders once more and keeps the better of the two. Heal and try-on only report it.
+        // 2026-12-01 (fal bill): a failed check only reports it, so one view costs one render. The view shows
+        // "Face needs a look" and Redo renders it again on purpose. A caller that sends retryOnFaceFail:true
+        // still gets the old behaviour: render once more and keep the better of the two.
         let check=checkFace(simplePrepared.ref,composed.candidate,simplePrepared.mask,composed.report.alignment);
         const first=check;let attempts=1;
-        if(!check.ok&&!heal&&body.engine!=='tryon'&&Date.now()-started<(body.async===true?480_000:150_000)){
+        if(!check.ok&&body.retryOnFaceFail===true&&!heal&&body.engine!=='tryon'&&Date.now()-started<(body.async===true?480_000:150_000)){
           try{
             const again=await generateOnce();
             if(again){
@@ -591,6 +616,7 @@ async function renderShot(req: Request, body: any): Promise<Response> {
       modelId: body.engine === "tryon" ? undefined : modelId,
       engine: body.engine === "tryon" ? "tryon" : nanoReference ? "nano" : modelId === "gpt-image-25" ? "gpt25" : "gpt2",
       faceProtection: simple ? faceProtectionOf(reference.publicPath, reference.autoContour, Boolean(simplePrepared)) : undefined,
+      spend: await spendSummary().catch(() => undefined),
       resolution: outputResolution, editMode: simple ? "simple" : faceLocked ? "face-locked" : locked ? "garment-only" : "native", preservation, ...(faceCheck ? { faceCheck } : {}), humanModelId,
       // A recast set reports the pose it shot on and why; the catalogue pose id stays on `reference`.
       poseId: setPose ? setPose.pose.id : poseId, assigned, category, hem, framing,
