@@ -19,7 +19,7 @@
 - The vision-read cache (cut 4) was NOT built: about 23 reads a week costs pennies.
 
 ## Next steps
-1. David reviews and merges PR #76. Then set `FAL_DAILY_RENDER_CAP` in Vercel production only with David's OK (suggested 60-80).
+1. David reviews and merges PR #76. **No cap for now** (David, 2026-12-01): leave `FAL_DAILY_RENDER_CAP` unset; the meter still counts.
 2. Optional: show the meter (`spend` from each reply) in Faire Model Studio's owner view (faire-management `model_shots.js`,
    owner only, version bump; Korean in `team-ko.js` if the team sees the cap error).
 
