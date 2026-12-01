@@ -2,6 +2,7 @@
 
 import type { HistoryItem } from "@/components/types";
 import { logTeamActivity } from "@/components/activity-store";
+import { landRun } from "@/lib/run-pipeline";
 
 export type StudioJobStatus = "queued" | "analyzing" | "generating" | "saving" | "done" | "failed";
 export type StudioJobKind = "image" | "model" | "model-beta" | "prompt" | "techpack" | "library";
@@ -25,6 +26,12 @@ interface StartJobOptions {
   label: string;
   historyKey?: string;
   currentIdKey?: string;
+  /**
+   * Replace the run's existing card where it sits instead of moving it to
+   * the front. The Image studio runs several at once: one that lands first
+   * must not jump above one started after it.
+   */
+  keepPlace?: boolean;
 }
 
 interface JobTaskResult {
@@ -181,15 +188,17 @@ export function clearInactiveStudioJobs() {
   emit();
 }
 
-function persistHistoryItem(historyKey: string, item: HistoryItem): HistoryItem[] {
+function persistHistoryItem(historyKey: string, item: HistoryItem, keepPlace = false): HistoryItem[] {
   const existing = (() => {
     try {
       return JSON.parse(localStorage.getItem(historyKey) || "[]") as HistoryItem[];
     } catch {
       return [];
     }
-  })().filter((run) => run.id !== item.id);
-  const next = [item, ...existing].slice(0, 50);
+  })();
+  const next = keepPlace
+    ? landRun(existing, item)
+    : [item, ...existing.filter((run) => run.id !== item.id)].slice(0, 50);
   localStorage.setItem(historyKey, JSON.stringify(next));
   window.dispatchEvent(
     new CustomEvent("davidani:history-updated", {
@@ -230,7 +239,7 @@ export function startStudioJob(
 
       if (historyItem && historyKey) {
         setStatus("saving");
-        persistHistoryItem(historyKey, historyItem);
+        persistHistoryItem(historyKey, historyItem, options.keepPlace);
         if (currentIdKey) localStorage.setItem(currentIdKey, historyItem.id);
         setStatus("done", { resultId: historyItem.id, error: undefined });
         logTeamActivity({

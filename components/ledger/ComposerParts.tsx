@@ -288,6 +288,7 @@ export function GenerateButton({
   label,
   disabled,
   busy,
+  busyLabel = "Generating",
   analyzing,
   compact,
 }: {
@@ -295,6 +296,8 @@ export function GenerateButton({
   label: string;
   disabled: boolean;
   busy: boolean;
+  /** What the button says while `busy`. Image studio is busy only while uploading. */
+  busyLabel?: string;
   analyzing: boolean;
   compact?: boolean;
 }) {
@@ -312,7 +315,7 @@ export function GenerateButton({
       ) : (
         <Sparkles data-icon="inline-start" aria-hidden />
       )}
-      {working ? (analyzing ? "Analyzing" : "Generating") : label}
+      {working ? (analyzing ? "Analyzing" : busyLabel) : label}
       {!working && !compact && (
         <kbd className="ml-1 rounded border border-white/25 px-1 font-mono text-[10px] opacity-70 max-[480px]:hidden">
           ⌘↵

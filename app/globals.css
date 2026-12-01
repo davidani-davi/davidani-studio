@@ -2158,6 +2158,31 @@ select {
   white-space: nowrap;
 }
 .float-composer__warn { display: inline-flex; align-items: center; gap: 4px; color: #8a5a12; margin-right: 4px; }
+/* Runs still rendering while Generate stays live. Sits first on the line so it
+   survives the phone layout, which hides the model label. */
+.float-composer__running {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-right: 4px;
+  color: #18181b;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.float-composer__running-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #16a34a;
+  animation: float-composer-running 1.6s ease-in-out infinite;
+}
+@keyframes float-composer-running {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .float-composer__running-dot { animation: none; }
+}
 
 /* docked side panel */
 .studio-side-panel {

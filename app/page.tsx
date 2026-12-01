@@ -12,7 +12,16 @@ import StageView from "@/components/ledger/StageView";
 import FloatComposer from "@/components/ledger/FloatComposer";
 import ErpPicker, { type ErpPhotoOption } from "@/components/ledger/ErpPicker";
 import StudioDrawer from "@/components/ledger/StudioDrawer";
-import { dropStrandedRuns, wantsSecondLook, type LedgerFilter } from "@/lib/run-pipeline";
+import {
+  dropAbandonedRuns,
+  landRun,
+  dropStrandedRuns,
+  isDoubleStart,
+  stageAfterLanding,
+  stageAfterRefresh,
+  wantsSecondLook,
+  type LedgerFilter,
+} from "@/lib/run-pipeline";
 import StudioHeader from "@/components/StudioHeader";
 import type { HistoryItem, UploadedImage } from "@/components/types";
 import { MODELS, type ModelId } from "@/lib/models";
@@ -336,7 +345,30 @@ export default function StudioPage() {
 
   // Prompt & generation
   const [prompt, setPrompt] = useState<string>("");
-  const [loading, setLoading] = useState(false);
+  /**
+   * Runs whose calls are still going, by job id.
+   *
+   * This used to be one page-wide `loading` flag, which locked Generate for
+   * the whole ~4 minutes of a front + back run even though each run already
+   * captures its own photos and settings when it starts. Tracking ids lets
+   * the next garment go in while earlier ones render, and lets New run tell
+   * a live placeholder from a stuck one.
+   */
+  const [inFlightIds, setInFlightIds] = useState<string[]>([]);
+  const beginRun = (id: string) =>
+    setInFlightIds((ids) => (ids.includes(id) ? ids : [...ids, id]));
+  const endRun = (id: string) => setInFlightIds((ids) => ids.filter((x) => x !== id));
+  /**
+   * The composer's photos right now. A run compares this with the photos it
+   * started from before it writes anything back into the composer (prompt,
+   * routing, which run is on stage): once the operator has loaded the next
+   * garment, an earlier run's answers belong to its own card only.
+   */
+  const intakeKey = `${frontIntakeUrl ?? ""}|${backIntakeUrl ?? ""}`;
+  const intakeKeyRef = useRef(intakeKey);
+  intakeKeyRef.current = intakeKey;
+  /** The last Generate press, for the double-click guard in runGeneration. */
+  const lastStartRef = useRef<{ key: string; at: number } | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -546,9 +578,10 @@ export default function StudioPage() {
       const parsed = dropStrandedRuns(readHistory());
       setHistory(parsed);
       const nextCurrent = detail?.currentId || localStorage.getItem(CURRENT_ID_KEY);
-      if (nextCurrent && parsed.some((item) => item.id === nextCurrent)) {
-        setCurrentId(nextCurrent);
-      }
+      // A finished job suggests itself here. With several runs going it must
+      // not take the stage from the run (or the empty composer) on screen.
+      const runIds = parsed.map((item) => item.id);
+      setCurrentId((existing) => stageAfterRefresh(existing, nextCurrent, runIds));
     };
     window.addEventListener("davidani:history-updated", refresh as EventListener);
     window.addEventListener("storage", refresh);
@@ -768,6 +801,15 @@ export default function StudioPage() {
       setError("Front + Back Contract Mode needs both intake slots: front and back.");
       return;
     }
+    // Generate no longer locks while a run is going, so a double click would
+    // pay for the same garment twice. A deliberate second take of the same
+    // photos a moment later still goes through.
+    const startedAt = Date.now();
+    if (isDoubleStart(lastStartRef.current, intakeKey, startedAt)) return;
+    lastStartRef.current = { key: intakeKey, at: startedAt };
+    const startIntakeKey = intakeKey;
+    /** False once the operator has loaded another garment into the composer. */
+    const composerOnThisRun = () => intakeKeyRef.current === startIntakeKey;
     const jobId = (crypto.randomUUID?.() || String(Date.now())).replace(/-/g, "");
     const selectedUrls =
       productShotMode === "front-back-contract"
@@ -784,7 +826,7 @@ export default function StudioPage() {
     });
     setBackgroundJobs(readImageJobs());
 
-    setLoading(true);
+    beginRun(jobId);
     setError(null);
     startStudioJob(
       {
@@ -792,7 +834,11 @@ export default function StudioPage() {
         kind: "image",
         label: "Image studio generation",
         historyKey: HISTORY_KEY,
-        currentIdKey: CURRENT_ID_KEY,
+        keepPlace: true,
+        // No currentIdKey: the job store would point the saved current run at
+        // whichever run lands last, so a reload could open a run the operator
+        // was not on. This page keeps that key itself (placeholder, select,
+        // new run), the same way it keeps the stage.
       },
       async ({ setStatus }) => {
         try {
@@ -862,14 +908,18 @@ export default function StudioPage() {
             primaryView,
             Boolean(overrideUrl)
           );
-          setRouting(runRouting);
-          setCanvasByView(
-            (analyzeData.canvas as Partial<Record<"front" | "back", CanvasSummary>>) ?? null
-          );
+          // The rail and prompt describe the garment in the composer. Once the
+          // next garment is loaded they are its, not this run's.
+          if (composerOnThisRun()) {
+            setRouting(runRouting);
+            setCanvasByView(
+              (analyzeData.canvas as Partial<Record<"front" | "back", CanvasSummary>>) ?? null
+            );
+          }
 
           const studioFeedbackMemory = feedbackMemorySuffix("image");
           const promptWithSideDirective = `${activePrompt}${productShotViewDirective(productShotMode)}`;
-          setPrompt(promptWithSideDirective);
+          if (composerOnThisRun()) setPrompt(promptWithSideDirective);
 
           // The single locked recipe: analyzer fields folded into
           // buildTwoImagePrompt (lib/fal.ts), plus the side directive and any
@@ -967,8 +1017,13 @@ export default function StudioPage() {
             pendingItem,
             ...existing.filter((run) => run.id !== jobId),
           ].slice(0, 50));
-          setCurrentId(jobId);
-          localStorage.setItem(CURRENT_ID_KEY, jobId);
+          // The placeholder takes the stage only if the operator is still on
+          // this garment. The analyze above takes ~10 s, which is long enough
+          // to have pressed New run and started loading the next one.
+          if (composerOnThisRun()) {
+            setCurrentId(jobId);
+            localStorage.setItem(CURRENT_ID_KEY, jobId);
+          }
 
           /** Show a variant on the stage the moment it lands, not when its sibling does. */
           const landVariant = (index: number, url: string) =>
@@ -1089,9 +1144,12 @@ export default function StudioPage() {
           };
           // Native images render right away; the locked-size finals swap in
           // silently once /api/finalize-image returns (fallback: keep native).
-          setHistory((existing) => [item, ...existing.filter((run) => run.id !== item.id)].slice(0, 50));
-          setCurrentId(jobId);
-          localStorage.setItem(CURRENT_ID_KEY, jobId);
+          // Replace the placeholder where it sits: with several runs going, a
+          // run that lands first must not jump above one started after it.
+          setHistory((existing) => landRun(existing, item));
+          // Its card was already the current run if the operator stayed on it;
+          // otherwise they moved on and the stage stays where they are.
+          setCurrentId((existing) => stageAfterLanding(existing, jobId));
           // Finalize now also carries back what the #edeeee snap did. The
           // report is produced during this pass and nowhere else, so it has to
           // ride along here or it stays in the server log.
@@ -1128,7 +1186,10 @@ export default function StudioPage() {
           return { historyItem: finalItem };
         } catch (err: any) {
           const message = err.message || "Generation failed";
-          setError(message);
+          // Say which run failed when the composer has moved on to another
+          // garment, or the error reads as if it were about the one on screen.
+          const runName = styleNumber.trim() || "an earlier run";
+          setError(composerOnThisRun() ? message : `${runName} failed: ${message}`);
           // Drop the placeholder. A run that never produced an image is not a
           // run worth keeping in the ledger, and leaving it would strand a card
           // painting forever.
@@ -1139,7 +1200,7 @@ export default function StudioPage() {
           setBackgroundJobs(readImageJobs());
           throw err;
         } finally {
-          setLoading(false);
+          endRun(jobId);
         }
       }
     );
@@ -1186,7 +1247,7 @@ export default function StudioPage() {
       updatedAt: Date.now(),
     });
     setBackgroundJobs(readImageJobs());
-    setLoading(true);
+    beginRun(jobId);
     setError(null);
     try {
       const markupUrl = params.markupDataUrl
@@ -1244,7 +1305,9 @@ export default function StudioPage() {
       };
       const nextHistory = persistHistoryItem(item);
       setHistory(nextHistory);
-      setCurrentId(jobId);
+      // It has no placeholder, so it takes the stage from the run it was
+      // regenerated from, and only if that run is still the one on screen.
+      setCurrentId((existing) => stageAfterLanding(existing, jobId, params.generationId));
       updateImageJob(jobId, { status: "done" });
       setBackgroundJobs(readImageJobs());
     } catch (err: any) {
@@ -1252,7 +1315,7 @@ export default function StudioPage() {
       updateImageJob(jobId, { status: "failed", error: err.message || "Feedback regeneration failed" });
       setBackgroundJobs(readImageJobs());
     } finally {
-      setLoading(false);
+      endRun(jobId);
     }
   }
 
@@ -1517,7 +1580,7 @@ export default function StudioPage() {
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
-      if (loading || uploading || analyzing) return;
+      if (uploading || analyzing) return;
       if ((!frontIntakeUrl && !backIntakeUrl)) return;
       e.preventDefault();
       void runGeneration();
@@ -1547,7 +1610,9 @@ export default function StudioPage() {
       setTwoPiece(isSet);
       setPrompt("");
     },
-    disabled: loading || uploading,
+    // Not locked by runs in flight: each run captured its side and set
+    // settings when it started, so changing them only affects the next one.
+    disabled: uploading,
   };
 
   const generateLabel =
@@ -1594,12 +1659,12 @@ export default function StudioPage() {
   /**
    * Back to an empty composer with nothing on the stage.
    *
-   * Also the manual way out of a stuck card: any run still marked pending is
-   * abandoned. If its call is in fact still running it lands in history on
-   * its own when it finishes, so nothing real is lost.
+   * Also the manual way out of a stuck card: a run still marked pending with
+   * no call behind it is dropped. Runs still rendering keep their cards, so
+   * the next garment can go in while they finish.
    */
   function startNewRun() {
-    setHistory((existing) => existing.filter((run) => !run.pending));
+    setHistory((existing) => dropAbandonedRuns(existing, inFlightIds));
     setCurrentId(null);
     localStorage.removeItem(CURRENT_ID_KEY);
     setUploads([]);
@@ -1740,7 +1805,7 @@ export default function StudioPage() {
         <div className="image-studio-canvas__stage">
           <StageView
             run={currentRun ?? null}
-            running={loading}
+            running={!!currentRun && inFlightIds.includes(currentRun.id)}
             onKeep={
               currentRun?.abTest
                 ? (slot) =>
@@ -1768,10 +1833,15 @@ export default function StudioPage() {
                   onGenerate={runGeneration}
                   generateLabel={generateLabel}
                   generateDisabled={generateDisabled}
-                  busy={loading || uploading}
+                  busy={uploading}
+                  busyLabel="Uploading"
+                  runningCount={inFlightIds.length}
                   analyzing={analyzing}
                   onBatch={runBatchGeneration}
-                  canBatch={batchEligibility(productShotMode, selected.length).enabled}
+                  // One batch at a time: its progress bar is a single slot.
+                  canBatch={
+                    batchEligibility(productShotMode, selected.length).enabled && !batchProgress
+                  }
                   batchDisabledReason={
                     batchEligibility(productShotMode, selected.length).reason ?? undefined
                   }
