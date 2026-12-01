@@ -113,6 +113,26 @@ describe("FloatComposer", () => {
     setup({ canvasNeedsStyleNumber: true });
     expect(screen.getByText(/goes to the empty sweep/)).toBeTruthy();
   });
+
+  it("keeps Generate live while runs render and says how many are going", () => {
+    const { onGenerate } = setup({ runningCount: 2 });
+    expect(screen.getByRole("status").textContent).toBe("2 rendering");
+    const generate = screen.getByRole("button", { name: /Generate/ }) as HTMLButtonElement;
+    expect(generate.disabled).toBe(false);
+    fireEvent.click(generate);
+    expect(onGenerate).toHaveBeenCalled();
+  });
+
+  it("shows no rendering count when nothing is running", () => {
+    setup();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("names what it is busy with", () => {
+    setup({ busy: true, busyLabel: "Uploading" });
+    const button = screen.getByRole("button", { name: /Uploading/ }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+  });
 });
 
 describe("StageView canvas mode", () => {

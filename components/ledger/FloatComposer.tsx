@@ -39,6 +39,10 @@ export interface FloatComposerProps {
   generateLabel: string;
   generateDisabled: boolean;
   busy: boolean;
+  /** What Generate says while `busy`. Defaults to "Generating". */
+  busyLabel?: string;
+  /** Runs still rendering. Generate stays live; this is shown under the bar. */
+  runningCount?: number;
   analyzing: boolean;
   onBatch: () => void;
   canBatch: boolean;
@@ -64,6 +68,8 @@ export default function FloatComposer(props: FloatComposerProps) {
     generateLabel,
     generateDisabled,
     busy,
+    busyLabel,
+    runningCount = 0,
     analyzing,
     onBatch,
     canBatch,
@@ -203,12 +209,21 @@ export default function FloatComposer(props: FloatComposerProps) {
           label={generateLabel}
           disabled={generateDisabled}
           busy={busy}
+          busyLabel={busyLabel}
           analyzing={analyzing}
           compact
         />
       </div>
 
       <div className="float-composer__summary">
+        {runningCount > 0 ? (
+          // Generate stays live while runs render; this is how many still are.
+          // Their cards in the history rail show each one's progress.
+          <span className="float-composer__running" role="status">
+            <span className="float-composer__running-dot" aria-hidden />
+            {runningCount} rendering
+          </span>
+        ) : null}
         {canvasNeedsStyleNumber ? (
           <span className="float-composer__warn">
             <TriangleAlert className="size-3" aria-hidden />

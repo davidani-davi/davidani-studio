@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_EXPECTED_SECONDS,
+  DOUBLE_START_MS,
+  dropAbandonedRuns,
   dropStrandedRuns,
+  isDoubleStart,
+  landRun,
+  stageAfterLanding,
+  stageAfterRefresh,
   isStrandedRun,
   filterRuns,
   garmentNameFromPrompt,
@@ -388,6 +394,76 @@ describe("stranded runs", () => {
     expect(dropStrandedRuns(runs, Number.MAX_SAFE_INTEGER)).toBe(runs);
     const dead = run({ id: "dead", imageUrls: [], pending: { variants: 2, startedAt: 0 } });
     expect(dropStrandedRuns([dead, ...runs], Number.MAX_SAFE_INTEGER).map((r) => r.id)).toEqual(["a", "b"]);
+  });
+});
+
+describe("several runs at once", () => {
+  it("lands a run in its own card's place, not at the front", () => {
+    const runs = [{ id: "b", v: "painting" }, { id: "a", v: "painting" }, { id: "old", v: "done" }];
+    expect(landRun(runs, { id: "a", v: "done" }).map((r) => `${r.id}:${r.v}`)).toEqual([
+      "b:painting",
+      "a:done",
+      "old:done",
+    ]);
+  });
+
+  it("puts a run with no card yet at the front, capped", () => {
+    const runs = Array.from({ length: 50 }, (_, i) => ({ id: `r${i}` }));
+    const next = landRun(runs, { id: "new" });
+    expect(next).toHaveLength(50);
+    expect(next[0].id).toBe("new");
+    expect(next.at(-1)?.id).toBe("r48");
+  });
+
+  const pending = { variants: 2, startedAt: 0 };
+
+  it("New run keeps placeholders that are still rendering and drops stuck ones", () => {
+    const runs = [
+      run({ id: "live", imageUrls: [], pending }),
+      run({ id: "stuck", imageUrls: [], pending }),
+      run({ id: "done" }),
+    ];
+    expect(dropAbandonedRuns(runs, ["live"]).map((r) => r.id)).toEqual(["live", "done"]);
+    expect(dropAbandonedRuns(runs, []).map((r) => r.id)).toEqual(["done"]);
+  });
+
+  it("New run returns the same array when nothing is dropped", () => {
+    const runs = [run({ id: "live", imageUrls: [], pending }), run({ id: "done" })];
+    expect(dropAbandonedRuns(runs, ["live"])).toBe(runs);
+  });
+
+  it("treats a second press on the same photos within the window as a double click", () => {
+    const last = { key: "f.jpg|b.jpg", at: 10_000 };
+    expect(isDoubleStart(last, "f.jpg|b.jpg", 10_000 + DOUBLE_START_MS - 1)).toBe(true);
+    // A deliberate second take a moment later goes through.
+    expect(isDoubleStart(last, "f.jpg|b.jpg", 10_000 + DOUBLE_START_MS)).toBe(false);
+    // So does the next garment, however quickly it follows.
+    expect(isDoubleStart(last, "g.jpg|", 10_001)).toBe(false);
+    expect(isDoubleStart(null, "f.jpg|b.jpg", 10_000)).toBe(false);
+  });
+
+  it("a landing run keeps the stage only when the stage shows it", () => {
+    expect(stageAfterLanding("a", "a")).toBe("a");
+    expect(stageAfterLanding("b", "a")).toBe("b");
+    // The operator pressed New run and is loading the next garment.
+    expect(stageAfterLanding(null, "a")).toBeNull();
+  });
+
+  it("a feedback regeneration takes the stage from the run it came from", () => {
+    expect(stageAfterLanding("src", "regen", "src")).toBe("regen");
+    expect(stageAfterLanding("other", "regen", "src")).toBe("other");
+    expect(stageAfterLanding(null, "regen", "src")).toBeNull();
+  });
+
+  it("a storage refresh keeps what is on stage, including the empty composer", () => {
+    expect(stageAfterRefresh("b", "a", ["a", "b"])).toBe("b");
+    expect(stageAfterRefresh(null, "a", ["a", "b"])).toBeNull();
+  });
+
+  it("a storage refresh falls back to the suggested run only when the current one is gone", () => {
+    expect(stageAfterRefresh("gone", "a", ["a", "b"])).toBe("a");
+    expect(stageAfterRefresh("gone", "missing", ["a", "b"])).toBe("gone");
+    expect(stageAfterRefresh("gone", null, ["a"])).toBe("gone");
   });
 });
 

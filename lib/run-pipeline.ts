@@ -275,6 +275,73 @@ export function dropStrandedRuns<T extends RunFacts>(runs: T[], now = Date.now()
   return kept.length === runs.length ? runs : kept;
 }
 
+/**
+ * History after "New run".
+ *
+ * Several runs can render at once, so starting the next garment must keep the
+ * placeholders whose call is still running. Only a placeholder with nothing
+ * behind it (a stuck card) is dropped; clearing those is what this button has
+ * always been the manual way out of.
+ */
+export function dropAbandonedRuns<T extends RunFacts>(runs: T[], inFlightIds: readonly string[]): T[] {
+  const kept = runs.filter((run) => !run.pending || inFlightIds.includes(run.id));
+  return kept.length === runs.length ? runs : kept;
+}
+
+/** How close together two Generate presses on the same photos count as one. */
+export const DOUBLE_START_MS = 1500;
+
+/**
+ * Whether a Generate press is the second half of a double click.
+ *
+ * Generate stays live while runs render, so without this a double click pays
+ * for the same garment twice. Only the same photos within the window count:
+ * a new garment, or another take of this one a moment later, goes through.
+ */
+export function isDoubleStart(
+  last: { key: string; at: number } | null,
+  key: string,
+  now: number
+): boolean {
+  return !!last && last.key === key && now - last.at < DOUBLE_START_MS;
+}
+
+/**
+ * Which run the stage shows once a run lands.
+ *
+ * With several runs rendering, a finished one must not pull the stage away
+ * from whatever the operator moved on to: the next garment in the composer
+ * (no current run) or another run they opened. It replaces only its own
+ * placeholder or, for a feedback regeneration (which has no placeholder), the
+ * run it was regenerated from.
+ */
+export function stageAfterLanding(
+  currentId: string | null,
+  landedId: string,
+  fromId?: string | null
+): string | null {
+  if (currentId === landedId) return landedId;
+  if (fromId && currentId === fromId) return landedId;
+  return currentId;
+}
+
+/**
+ * Which run the stage shows after history is re-read from storage.
+ *
+ * A job that finishes writes history and suggests itself as the current run.
+ * That suggestion wins only when the run on stage is gone; the empty composer
+ * (null) and any run the operator is looking at stay put.
+ */
+export function stageAfterRefresh(
+  currentId: string | null,
+  suggestedId: string | null,
+  runIds: readonly string[]
+): string | null {
+  if (currentId === null || runIds.includes(currentId)) return currentId;
+  if (suggestedId && runIds.includes(suggestedId)) return suggestedId;
+  return currentId;
+}
+
 export type RunTone = "running" | "kept" | "check" | "clean";
 
 export interface RunVerdict {
@@ -323,4 +390,17 @@ export function filterRuns<T extends RunFacts>(runs: T[], filter: LedgerFilter):
     });
   }
   return runs.filter(wantsSecondLook);
+}
+
+/**
+ * Put a finished run into the history list. A run that already has a card
+ * (its "Painting" placeholder) is replaced where it sits, so with several
+ * runs going, one that lands first does not jump above one started after
+ * it. A run with no card yet goes to the front. Capped at `max` runs.
+ */
+export function landRun<T extends { id: string }>(runs: readonly T[], item: T, max = 50): T[] {
+  if (runs.some((run) => run.id === item.id)) {
+    return runs.map((run) => (run.id === item.id ? item : run)).slice(0, max);
+  }
+  return [item, ...runs].slice(0, max);
 }
