@@ -424,7 +424,7 @@ export async function getStyleReferenceUrl(
  * Infer a garment category from the prompt text so we can pick the right
  * style-reference image. Falls back to "other" when no pants keyword matches.
  */
-function inferGarmentCategory(prompt: string): StyleReferenceKind {
+export function inferGarmentCategory(prompt: string): StyleReferenceKind {
   // The upper-body swap templates carry their own boilerplate telling the
   // model to leave the model's existing bottoms untouched — "preserve any
   // visible skirt, pants, shorts, or other lower-body garment from Image A
@@ -433,10 +433,15 @@ function inferGarmentCategory(prompt: string): StyleReferenceKind {
   // category=pants for exactly this reason: the scan below matched that
   // preservation clause, not the new garment. Strip it before scanning so
   // only the garment being swapped in can decide the category.
-  const scanText = prompt.replace(
-    /preserve any visible skirt, pants, shorts, or other lower-body garment[^.]*\./gi,
-    ""
-  );
+  // The Image studio flat-lay template has the same problem: its layout clause
+  // lists the catalog layout for every garment type ("tops: ...; pants:
+  // waistband centered at top ..."), so every Image studio prompt scanned as
+  // pants. A feedback regenerate with no canvas then edited the stock jeans
+  // photo (style-reference-2) for jackets, tops and dresses alike. Strip that
+  // parenthetical too (it nests one level: "(a barrel leg stays barrel, ...)").
+  const scanText = prompt
+    .replace(/preserve any visible skirt, pants, shorts, or other lower-body garment[^.]*\./gi, "")
+    .replace(/canonical catalog layout for its garment type \((?:[^()]|\([^()]*\))*\)/gi, "");
   // Unambiguous bottoms-only terms. We deliberately exclude words like
   // "short" (matches "short sleeve"), "cargo" (matches "cargo pocket"),
   // "denim" (matches "denim jacket"), and "pant" singular — too false-positive
