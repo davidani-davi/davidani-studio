@@ -71,6 +71,8 @@ interface Props {
     generationId?: string;
     resultIndex?: number;
     markupDataUrl?: string | null;
+    /** Canvas this output was rendered on (its provenance), so a regenerate stays on it. */
+    canvasPath?: string | null;
   }) => void;
   onQualityControl?: (params: {
     action: "restore-face" | "retry-closer" | "different-pose" | "restore-proportion";
@@ -266,6 +268,7 @@ export default function OutputPanel({
       generationId: current?.id,
       resultIndex: safeIndex,
       markupDataUrl: hasCompareMarks ? compareCanvasRef.current?.toDataURL("image/png") ?? null : null,
+      canvasPath: provenance?.canvas?.path ?? null,
     });
   }
 

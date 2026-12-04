@@ -1125,6 +1125,15 @@ export default function StudioPage() {
             // gallery. Stored with the run that produced it.
             routing: runRouting,
             routingCanvas: runCanvasSummary,
+            // The back of a contract lands on the back canvas, which the
+            // run-level routingCanvas (front) does not record. Per-output
+            // provenance keeps the rail and feedback regenerate on the right one.
+            routings: contractMode
+              ? (["front", "back"] as const).map((view) => ({
+                  routing: runRouting,
+                  canvas: canvasSummaryFrom(routed, view, Boolean(overrideUrl)),
+                }))
+              : undefined,
             prompts: contractMode ? [leftPromptUsed, rightPromptUsed] : [promptUsed, promptUsed],
             viewLabels: contractMode
               ? ["Front", "Back"]
@@ -1224,6 +1233,7 @@ export default function StudioPage() {
     generationId?: string;
     resultIndex?: number;
     markupDataUrl?: string | null;
+    canvasPath?: string | null;
   }) {
     if (!params.sourceUrl || (!params.feedback.trim() && !params.issueKeys?.length)) return;
     const jobId = (crypto.randomUUID?.() || String(Date.now())).replace(/-/g, "");
@@ -1273,7 +1283,13 @@ export default function StudioPage() {
           modelId,
           prompt: feedbackPrompt,
           imageUrls: [sourceUrl, markupUrl].filter(Boolean),
-          referenceImageUrl: resolveSelectedReferenceUrl(),
+          // An uploaded canvas still wins. Otherwise regenerate on the canvas
+          // this output was rendered on: with no canvas the server falls back
+          // to a stock style-reference photo, so a jacket's regenerate used
+          // to edit a photo of jeans (see inferGarmentCategory in lib/fal.ts).
+          referenceImageUrl:
+            resolveSelectedReferenceUrl() ??
+            (params.canvasPath ? absoluteCanvasUrl(params.canvasPath) : null),
           aspectRatio: "4:5",
           resolution: "4K",
           intent: "product-shot",
